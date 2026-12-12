@@ -10,6 +10,7 @@
 #include <rime/context.h>
 #include <rime/deployer.h>
 #include <rime/engine.h>
+#include <rime/gear/translator_commons.h>
 #include <rime/key_event.h>
 #include <rime/schema.h>
 #include <rime/service.h>
@@ -55,6 +56,39 @@ size_t HanLength(const string& word) {
     ++length;
   }
   return length;
+}
+
+// Only reuse boundaries that reconstruct the visible commit. A conversion
+// filter can change the text of a genuine Sentence without preserving them.
+vector<string> CommittedWords(const Context& ctx, const string& text) {
+  const auto& comp = ctx.composition();
+  vector<string> parts;
+  for (const auto& segment : comp) {
+    auto cand = segment.GetSelectedCandidate();
+    if (!cand)
+      continue;
+    auto genuine = Candidate::GetGenuineCandidate(cand);
+    auto sentence = As<Sentence>(genuine);
+    if (sentence && sentence->size() > 1 && sentence->text() == cand->text()) {
+      for (const auto& entry : sentence->components())
+        parts.push_back(entry.text);
+    } else if (comp.size() > 1 && As<Phrase>(genuine)) {
+      parts.push_back(cand->text());
+    } else {
+      return {};
+    }
+  }
+  if (parts.size() < 2)
+    return {};
+  size_t pos = 0;
+  for (const auto& part : parts) {
+    if (part.empty() || text.compare(pos, part.size(), part) != 0)
+      return {};
+    pos += part.size();
+  }
+  if (pos != text.size())
+    return {};
+  return parts;
 }
 int Digit(int code) {
   if (code >= XK_0 && code <= XK_9)
@@ -181,6 +215,9 @@ an<Session> Session::Find(Engine* engine) {
 Session::Session(Engine* engine) : engine_(engine), mobile_(Mobile()) {
   auto* config = engine_->schema()->config();
   config->GetString("user_predict/db_name", &db_name_);
+  int length = 0;
+  if (config->GetInt("user_predict/max_context_length", &length) && length > 0)
+    max_context_length_ = length;
   config->GetInt("user_predict/context_timeout", &timeout_);
   config->GetInt("user_predict/max_candidates", &limit_);
   config->GetInt("user_predict/max_predictions", &rounds_);
@@ -270,41 +307,87 @@ void Session::BindReads() {
   reads_.Bind(store_->revision, Prefix(), Shorter());
 }
 
+bool Session::CanLearn(const string& word) const {
+  return !Prefix().empty() && (!words_.number || classifiers_.count(word));
+}
+
 void Session::Learn(const string& word, bool selected, bool first) {
-  const auto& prefix = Prefix();
-  if (prefix.empty() || (words_.number && !classifiers_.count(word)) || !Open())
+  if (!CanLearn(word) || !Open())
     return;
   std::lock_guard<std::mutex> lock(store_->mutex);
+  const auto& prefix = Prefix();
   BindReads();
   auto* snap = snapshot_ && snapshot_->prefix == prefix ? &*snapshot_ : nullptr;
   const bool member = snap && snap->words.count(word);
-  const bool cached = member && snap->revision == store_->revision;
-  auto raw =
-      cached ? snap->words.at(word).raw : store_->Value(reads_, prefix, word);
-  const int n = Count(raw);
-  if (n > 0 && (first || (member && snap->front == word)))
-    return;
-  if (n <= 0 && !selected) {
-    if (!member)
+  auto learn = [&](const string& key) {
+    const bool cached =
+        member && key == prefix && snap->revision == store_->revision;
+    auto raw =
+        cached ? snap->words.at(word).raw : store_->Value(reads_, key, word);
+    const int n = Count(raw);
+    if (n > 0 && (first || (member && snap->front == word)))
       return;
-    if (cached && snap->known >= kGroupLimit)
-      return;
-    if (!cached && snap->words.size() > kGroupLimit) {
-      size_t known = 0;
-      for (auto& [other, score] : snap->words)
-        if (other != word &&
-            Count(store_->Value(reads_, prefix, other, true)) > 0 &&
-            ++known == kGroupLimit)
-          return;
+    if (n <= 0 && !selected) {
+      if (!member || (cached && snap->known >= kGroupLimit))
+        return;
+      if (!cached && snap->words.size() > kGroupLimit) {
+        size_t known = 0;
+        for (const auto& entry : snap->words)
+          if (entry.first != word &&
+              Count(store_->Value(reads_, key, entry.first, true)) > 0 &&
+              ++known == kGroupLimit)
+            return;
+      }
     }
-  }
-  store_->Write(prefix + word, raw, NextCount(n), &undo_->change);
+    store_->Write(key + word, raw, NextCount(n), &undo_->changes);
+  };
+  learn(prefix);
+  if (!Shorter().empty())
+    learn(Shorter());
 }
+
+void Session::LearnSentence(const vector<string>& parts) {
+  std::unordered_map<string, size_t> hits;
+  for (const auto& part : parts) {
+    if (CanLearn(part)) {
+      ++hits[Prefix() + part];
+      if (!Shorter().empty())
+        ++hits[Shorter() + part];
+    }
+    Advance(part, HanLength(part));
+  }
+  if (hits.empty() || !Open())
+    return;
+  std::lock_guard<std::mutex> lock(store_->mutex);
+  for (const auto& [key, count] : hits)
+    store_->Observe(key, count, &undo_->changes);
+}
+
+void Session::Advance(const string& word, size_t length) {
+  words_.number = false;
+  words_.shorter.clear();
+  if (length > max_context_length_) {
+    words_.full.clear();
+    words_.last.clear();
+    words_.last_length = 0;
+    return;
+  }
+  words_.full = "A;" + word + kSeparator;
+  if (words_.last_length &&
+      words_.last_length <= max_context_length_ - length) {
+    words_.shorter.swap(words_.full);
+    words_.full = "A;" + words_.last + word + kSeparator;
+  }
+  words_.last = word;
+  words_.last_length = length;
+}
+
 void Session::Commit(Context* ctx) {
   if (mode_ == Mode::off)
     return;
   const string word = ctx->GetCommitText();
-  if (!HanLength(word)) {
+  const auto length = HanLength(word);
+  if (!length) {
     Reset();
     words_.number =
         !word.empty() && word.find_first_not_of("0123456789") == string::npos;
@@ -323,24 +406,27 @@ void Session::Commit(Context* ctx) {
   const int depth = selected ? depth_ + 1 : 1;
   if (Expired())
     Reset();
+  const auto parts =
+      length > 1 && !selected ? CommittedWords(*ctx, word) : vector<string>();
   undo_ = Undo{words_, {}};
-  if (!selected || selected->verse.empty())
-    Learn(word, selected.has_value(), first);
-  string verse = selected && !selected->verse.empty() ? selected->verse
-                                                      : words_.verse + word;
-  string entry = "A;" + word + kSeparator;
-  words_.shorter = words_.last.empty() ? "" : entry;
-  words_.full = words_.last.empty() ? std::move(entry)
-                                    : "A;" + words_.last + word + kSeparator;
-  words_.last = word;
+  if (parts.empty()) {
+    if (!selected || selected->verse.empty())
+      Learn(word, selected.has_value(), first);
+    Advance(word, length);
+  } else {
+    LearnSentence(parts);
+  }
   words_.time = Clock::now();
-  words_.number = false;
-  words_.verse.clear();
   reverted_.clear();
   snapshot_.reset();
   ClearPanel();
-  if (mode_ == Mode::post && limit_ > 0 && depth <= rounds_)
-    request_ = Request{std::move(verse), depth};
+  if (mode_ == Mode::post && limit_ > 0 && depth <= rounds_) {
+    string verse = selected && !selected->verse.empty() ? selected->verse
+                                                        : words_.verse + word;
+    string fallback = verse == word ? "" : word;
+    request_ = Request{std::move(verse), std::move(fallback), depth};
+  }
+  words_.verse.clear();
 }
 void Session::Update(Context* ctx) {
   auto request = std::exchange(request_, std::nullopt);
@@ -351,8 +437,8 @@ void Session::Update(Context* ctx) {
       std::lock_guard<std::mutex> lock(store_->mutex);
       string& text = request->text;
       bool extends = store_->AppendVerses(text, limit_, &menu);
-      if (menu.empty() && text != words_.last) {
-        text = words_.last;
+      if (menu.empty() && !request->fallback.empty()) {
+        text = std::move(request->fallback);
         extends = store_->AppendVerses(text, limit_, &menu);
       }
       if (extends)
@@ -404,9 +490,10 @@ void Session::UndoCommit() {
   auto undo = std::exchange(undo_, std::nullopt);
   if (!undo || Expired())
     return;
-  if (store_ && !undo->change.key.empty()) {
+  if (store_ && !undo->changes.empty()) {
     std::lock_guard<std::mutex> lock(store_->mutex);
-    store_->Undo(undo->change);
+    for (const auto& change : undo->changes)
+      store_->Undo(change);
   }
   words_ = std::move(undo->words);
   snapshot_.reset();

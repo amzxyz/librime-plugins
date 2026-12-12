@@ -22,12 +22,13 @@ class Session {
   using Clock = std::chrono::steady_clock;
   struct ContextWords {
     string last, full, shorter, verse;
+    size_t last_length = 0;
     Clock::time_point time{};
     bool number = false;
   };
   struct Undo {
     ContextWords words;
-    Change change;
+    vector<Change> changes;
   };
   struct Snapshot {
     string prefix, front;
@@ -36,7 +37,7 @@ class Session {
     size_t known = 0;
   };
   struct Request {
-    string text;
+    string text, fallback;
     int depth;
   };
   bool Open();
@@ -48,7 +49,10 @@ class Session {
   void Update(Context* ctx);
   void Delete(Context* ctx);
   void UndoCommit();
+  bool CanLearn(const string& word) const;
   void Learn(const string& word, bool selected, bool first);
+  void LearnSentence(const vector<string>& parts);
+  void Advance(const string& word, size_t length);
   void Rank(CandidateList* window, size_t end);
   const string& Prefix() const;
   const string& Shorter() const;
@@ -57,6 +61,7 @@ class Session {
   Engine* engine_;
   Mode mode_ = Mode::off;
   string db_name_ = "predict";
+  size_t max_context_length_ = 8;
   int timeout_ = 5000, limit_ = 5, rounds_ = 3;
   bool fallback_ = false, mobile_ = false, mobile_space_ = true, t9_ = false;
   set<string> classifiers_;

@@ -21,5 +21,6 @@ translator:
 user_predict:
   db_name: predict
   context_timeout: 5000
+  max_context_length: 8
   max_candidates: 5
   max_predictions: 3

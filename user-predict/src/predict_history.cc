@@ -157,21 +157,32 @@ Score History::GetScore(Reads& reads, const string& word, bool batch) {
   return score;
 }
 
+void History::Observe(const string& key, size_t hits, vector<Change>* changes) {
+  string value;
+  std::optional<string> previous;
+  if (db_->Fetch(key, &value))
+    previous = std::move(value);
+  int count = Count(previous);
+  if (count < 0)
+    return;
+  const size_t total = std::min<size_t>(kMaxCount, hits) + size_t(count);
+  Write(key, previous, static_cast<int>(std::min<size_t>(kMaxCount, total)),
+        changes);
+}
+
 bool History::Write(const string& key,
                     const std::optional<string>& previous,
                     int count,
-                    Change* change) {
+                    vector<Change>* changes) {
   const auto value = "c=" + std::to_string(count) + " d=0 t=0";
   if (previous == value || !db_->Update(key, value))
     return false;
-  if (change)
-    *change = {key, previous, value};
+  if (changes)
+    changes->push_back({key, previous, value});
   ++revision;
   return true;
 }
 void History::Undo(const Change& change) {
-  if (change.key.empty())
-    return;
   string current;
   if (db_->Fetch(change.key, &current) && current == change.written &&
       (change.previous ? db_->Update(change.key, *change.previous)

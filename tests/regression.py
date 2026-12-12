@@ -121,6 +121,120 @@ def device(f, name, sync):
     f.deploy()
 
 
+def context_learning(root, args):
+    root.mkdir()
+    f = Fixture(root, "user-predict", args)
+    schema = f.shared / "predict_demo.schema.yaml"
+    schema.write_text(schema.read_text().replace("enable_sentence: false", "enable_sentence: true"))
+    entries = [
+        ("你在", "ni zai"), ("哪里", "na li"), ("你在哪里", "ni zai na li"),
+        ("今天", "jin tian"), ("早上", "zao shang"), ("我们", "wo men"), ("去", "qu"),
+        ("公园", "gong yuan"), ("散步", "san bu"), ("了", "le"),
+        ("𠮷城春夏秋冬南北", "ba"), ("今天早上我们在家吃饭", "jiu"),
+    ]
+    with (f.shared / "predict_demo.dict.yaml").open("a", encoding="utf8") as fp:
+        for word, code in entries:
+            fp.write(f"{word}\t{code}\t500\n")
+    sync = root / "sync-pair"
+
+    def spoken(code, word):
+        return ["type " + code, "pick " + word]
+
+    def learned(device_name):
+        return {key: n for key, n in counts(sync / device_name / "predict.userdb.txt").items()
+                if key[0].startswith("A;")}
+
+    where = spoken("nali", "哪里")
+    start = spoken("nizai", "你在") + where
+    meal = spoken("chifan", "吃饭")
+    device(f, "A", sync)
+    f.replay(*start, *meal, "sync")
+    check(learned("A"), {("A;你在", "哪里"): 1, ("A;哪里", "吃饭"): 1, ("A;你在哪里", "吃饭"): 1})
+    device(f, "B", sync)
+    f.replay("sync")
+    for context in (where, start, spoken("nizainali", "你在哪里")):
+        check(f.replay(*context)[-1][2], ["吃饭"])
+    f.replay(*start, "delete 0", "sync")
+    deleted = learned("B")
+    check((deleted["A;哪里", "吃饭"], deleted["A;你在哪里", "吃饭"]), (-2, -2))
+
+    sync = root / "sync-undo"
+    device(f, "undo", sync)
+    f.replay(*start, *meal, "new", *where, *meal, "use 0", "key 65288", "sync")
+    check(learned("undo"), {("A;你在", "哪里"): 1, ("A;哪里", "吃饭"): 2})
+
+    sentence = "今天早上我们去公园散步"
+    # Only the individual words have dictionary entries for this input.
+    whole = spoken("jintianzaoshangwomenqugongyuansanbu", sentence)
+    after = spoken("le", "了")
+    sync = root / "sync-sentence"
+    device(f, "sentence", sync)
+    f.replay(*whole, *after, "sync")
+    pairs = [("今天", "早上"), ("早上", "我们"), ("今天早上", "我们"),
+             ("我们", "去"), ("早上我们", "去"), ("去", "公园"), ("我们去", "公园"),
+             ("公园", "散步"), ("去公园", "散步"), ("散步", "了"), ("公园散步", "了")]
+    check(learned("sentence"), {("A;" + prev, word): 1 for prev, word in pairs})
+    check(f.replay(*whole)[-1][2], ["了"])
+    sync = root / "sync-segments"
+    device(f, "segments", sync)
+    segmented = f.replay("type nizainali", "pick 你在", "pick 哪里", *meal, "sync")
+    check([row[1] for row in segmented[1:3]], ["", "你在哪里"])
+    check(learned("segments"), {("A;你在", "哪里"): 1, ("A;哪里", "吃饭"): 1, ("A;你在哪里", "吃饭"): 1})
+    sync = root / "sync-rollback"
+    device(f, "rollback", sync)
+    f.replay(*whole, "key 65288", "sync")
+    check(learned("rollback"), {})
+    # Repeated edges within one commit have a single original value to restore.
+    f.replay(*spoken("ququququ", "去去去去"), "key 65288", "key 65288", "sync")
+    check(learned("rollback"), {})
+    f.replay(*spoken("ququququ", "去去去去"), "sync")
+    check(learned("rollback"), {("A;去", "去"): 3, ("A;去去", "去"): 2})
+    sync = root / "sync-length"
+    device(f, "length", sync)
+    f.replay(*spoken("ba", "𠮷城春夏秋冬南北"), *after, "new",
+             *spoken("jiu", "今天早上我们在家吃饭"), *where, *after, "sync")
+    check(learned("length"), {("A;𠮷城春夏秋冬南北", "了"): 1, ("A;哪里", "了"): 1})
+
+    # The configured character limit applies to dynamic keys, including old
+    # synchronized keys. Static verse lookup still sees the entire commit.
+    schema.write_text(schema.read_text().replace("max_context_length: 8", "max_context_length: 3"))
+    sync = root / "sync-sentence"
+    poetry = sync / "verse/predict.userdb.txt"
+    poetry.parent.mkdir()
+    poetry.write_text("# Rime user dictionary\n#@/db_name\tpredict\n#@/db_type\tuserdb\n"
+                      f"S;{sentence}\t回家休息\tc=1 d=0 t=0\n"
+                      "A;公园散步\t旧长上文\tc=20 d=0 t=0\n"
+                      "A;公园\t散步\tc=-10 d=0 t=0\n", encoding="utf8")
+    device(f, "limit", sync)
+    f.replay("sync")
+    checked = f.replay(*whole, "pick 回家休息", "sync")
+    check(checked[-3][2], ["回家休息", "了"])
+    check(learned("limit")["A;公园", "散步"], -10)
+    if any(word == "回家休息" for _, word in learned("limit")):
+        raise AssertionError("learned a static continuation inside dynamic history")
+    sync = root / "sync-limited-keys"
+    device(f, "limited-keys", sync)
+    f.replay(*start, *meal, "sync")
+    check(learned("limited-keys"), {("A;你在", "哪里"): 1, ("A;哪里", "吃饭"): 1})
+
+    # A filter can turn a Sentence into completely different visible text.
+    # Its original word boundaries cannot be applied to the replacement.
+    cc = f.shared / "opencc"
+    cc.mkdir()
+    (cc / "visible.txt").write_text(f"{sentence}\t远行\n", encoding="utf8")
+    dictionary = {"type": "text", "file": "visible.txt"}
+    (cc / "visible.json").write_text(json.dumps({
+        "name": "visible", "segmentation": {"type": "mmseg", "dict": dictionary},
+        "conversion_chain": [{"dict": dictionary}]}), encoding="utf8")
+    converted = schema.read_text().replace("  filters: [", "  filters: [simplifier, ")
+    converted = converted.replace("switches:\n", "switches:\n  - {name: simplification, reset: 1}\n")
+    schema.write_text(converted + "\nsimplifier:\n  opencc_config: visible.json\n")
+    sync = root / "sync-converted"
+    device(f, "converted", sync)
+    f.replay(*spoken("jintianzaoshangwomenqugongyuansanbu", "远行"), *after, "sync")
+    check(learned("converted"), {("A;远行", "了"): 1})
+
+
 def predict(root, args):
     f = Fixture(root, "user-predict", args)
     sync = root / "sync"
@@ -137,7 +251,8 @@ def predict(root, args):
     train = f.replay(*split, *meal, "sync")
     check(train[-2][1], "吃饭")
     dump = counts(sync / "A/predict.userdb.txt")
-    check({k: v for k, v in dump.items() if k[1] == "吃饭"}, {("A;我想", "吃饭"): 1})
+    check({k: v for k, v in dump.items() if k[1] == "吃饭"},
+          {("A;想", "吃饭"): 1, ("A;我想", "吃饭"): 1})
     check(f.replay(*whole)[-1], ("", "我想", ["吃饭"]))
     device(f, "B", sync)
     check(f.replay("sync", *whole)[-1], ("", "我想", ["吃饭"]))
@@ -186,12 +301,19 @@ def predict(root, args):
     seed.parent.mkdir(parents=True)
     seed.write_text("# Rime user dictionary\n#@/db_name\tpredict\n#@/db_type\tuserdb\n"
                     "#@/user_id\tseed\n" +
-                    "".join(f"A;我想\t{w}\tc=1 d=0 t=0\n" for w in homophones[:10]),
+                    "".join(f"A;{prev}\t{w}\tc=1 d=0 t=0\n"
+                            for prev in ("我想", "饭") for w in homophones[:10]),
                     encoding="utf8")
     device(f, "capacity", capacity)
-    f.replay("sync", *whole, "type yixia", "next", "next", "pick " + homophones[10], "sync")
-    if ("A;我想", homophones[10]) in counts(capacity / "capacity/predict.userdb.txt"):
-        raise AssertionError("learned an eleventh branch in the same candidate group")
+    select_new = ["type yixia", "next", "next", "pick " + homophones[10]]
+    f.replay("sync", *split, *select_new, "new", "type xiang", "pick 想",
+             "type fan", "pick 饭", *select_new, "sync")
+    saved = counts(capacity / "capacity/predict.userdb.txt")
+    for prev in ("我想", "饭"):
+        if ("A;" + prev, homophones[10]) in saved:
+            raise AssertionError(f"learned an eleventh branch after {prev}")
+    for prev in ("想", "想饭"):
+        check(saved["A;" + prev, homophones[10]], 1)
     last_page = f.replay(*whole, "type yixia", *(["next"] * 10))[-1][2]
     if homophones[50] not in last_page:
         raise AssertionError(f"lost candidates after the ranking window: {last_page}")
@@ -200,7 +322,8 @@ def predict(root, args):
     check(f.replay(*whole, *meal, "new", *split)[-1][2], [])
     if (f.user / "predict.userdb").exists():
         raise AssertionError("disabled mode opened the database")
-    print("PASS user-predict: modes, learning, split/whole context, window isolation, sync, poetry, keys, classifiers, deletion, undo, capacity and paging")
+    context_learning(root / "contexts", args)
+    print("PASS user-predict: modes, word and sentence contexts, length limits, window isolation, sync, poetry, keys, classifiers, deletion, undo, capacity and paging")
 
 
 if __name__ == "__main__":

@@ -45,10 +45,11 @@ class History {
                               const string& word,
                               bool batch = false);
   Score GetScore(Reads& reads, const string& word, bool batch);
+  void Observe(const string& key, size_t hits, vector<Change>* changes);
   bool Write(const string& key,
              const std::optional<string>& previous,
              int count,
-             Change* change = nullptr);
+             vector<Change>* changes = nullptr);
   void Undo(const Change& change);
   void AppendHistory(Reads& reads,
                      const string& prefix,
