@@ -1,0 +1,8 @@
+---
+name: rewrite_demo
+version: "1"
+sort: by_weight
+use_preset_vocabulary: false
+...
+微笑	x	100
+原词	y	100

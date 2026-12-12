@@ -1,0 +1,13 @@
+librime-user-predict
+
+Native C++ adaptation of user_predict.lua and the associated frontend,
+classifier and user-db conventions from 万象拼音 by amzxyz and contributors:
+https://github.com/amzxyz/rime-wanxiang/blob/643e54ce72f936b346d22788de75c72a31836f85/lua/wanxiang/user_predict.lua
+https://github.com/amzxyz/rime-wanxiang/tree/643e54ce72f936b346d22788de75c72a31836f85/lua/wanxiang
+
+Changes include native Rime processor, translator and filter components,
+engine-scoped state, shared database handles and C++ implementations of
+context ranking and empty-segment prediction.
+
+The adaptation is provided under Creative Commons Attribution 4.0 International
+(CC BY 4.0). See LICENSE or https://creativecommons.org/licenses/by/4.0/.

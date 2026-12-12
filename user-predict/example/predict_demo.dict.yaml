@@ -1,0 +1,35 @@
+---
+name: predict_demo
+version: "1"
+sort: by_weight
+use_preset_vocabulary: false
+...
+测	ce	100
+试	shi	100
+一	yi	100
+下	xia	100
+测试	ce shi	100
+一下	yi xia	30
+依下	yi xia	200
+我	wo	200
+想	xiang	120
+我想	wo xiang	200
+吃	chi	100
+饭	fan	100
+吃饭	chi fan	100
+迟饭	chi fan	800
+斤	jin	20
+金	jin	300
+书	shu	100
+山	shan	100
+有	you	100
+路	lu	100
+书山	shu shan	100
+有路	you lu	100
+书山有路	shu shan you lu	150
+床	chuang	100
+前	qian	100
+明	ming	100
+月	yue	100
+光	guang	100
+床前明月光	chuang qian ming yue guang	150

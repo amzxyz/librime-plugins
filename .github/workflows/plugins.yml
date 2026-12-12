@@ -1,0 +1,44 @@
+name: Plugin regression
+
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: official-user-predict
+            core: 940d92c2ae9311928c9fcce9ea0e110f00ba2557
+            packages: user-predict
+          - name: deployment-pr
+            core: a841fffc13b3ca4bc99a94622b261fcbe85542ff
+            packages: rewrite user-predict
+    name: ${{ matrix.name }}
+    env:
+      PACKAGES: ${{ matrix.packages }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: rime/librime
+          ref: ${{ matrix.core }}
+          path: core
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libboost-all-dev libleveldb-dev libmarisa-dev libopencc-dev libyaml-cpp-dev libx11-dev
+      - name: Build with selected packages
+        run: |
+          for package in $PACKAGES; do cp -R "$package" core/plugins/; done
+          cmake -S core -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_DATA=OFF -DBUILD_TEST=OFF -DBUILD_SHARED_LIBS=ON -DBUILD_MERGED_PLUGINS=ON
+          cmake --build build --target rime_deployer --parallel 2
+          c++ -std=c++17 -Icore/src tests/replay.cc -Lbuild/lib -Wl,-rpath,"$PWD/build/lib" -lrime -o build/plugin-replay
+      - name: Replay in isolated user directories
+        run: |
+          for package in $PACKAGES; do
+            python3 tests/regression.py "$package" build/bin/rime_deployer build/plugin-replay
+          done

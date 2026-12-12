@@ -1,0 +1,5 @@
+config_version: "1"
+schema_list:
+  - schema: rewrite_demo
+menu:
+  page_size: 5

@@ -1,0 +1,18 @@
+schema:
+  schema_id: rewrite_demo
+  name: 复写示例
+  version: "1"
+engine:
+  processors: [speller, selector, express_editor]
+  segmentors: [abc_segmentor, fallback_segmentor]
+  translators: [table_translator]
+  filters: [rewriter@emoji, uniquifier]
+translator:
+  dictionary: rewrite_demo
+  enable_completion: false
+  enable_sentence: false
+  enable_user_dict: false
+emoji:
+  option: true
+  mode: derive
+  files: [data/emoji.txt]

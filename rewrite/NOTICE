@@ -1,0 +1,10 @@
+librime-rewrite
+
+The rewriter, rewrite-stage format and mapped store, including source parsing
+and preset handling, were adapted from amzxyz/librime-evo (RIME Developers
+and project contributors), revision 127e0de56ff0fd4a6ad26b565f9a2c3162c237c9:
+https://github.com/amzxyz/librime-evo/tree/127e0de56ff0fd4a6ad26b565f9a2c3162c237c9
+
+This package isolates those parts and adds named schema filters, resource
+discovery, and deployment using the proposed official SchemaDeploymentPlugin
+interface. Distributed under the BSD 3-Clause License in LICENSE.

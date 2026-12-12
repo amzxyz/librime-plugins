@@ -1,0 +1,8 @@
+The packages in this collection have separate licenses.
+
+rewrite/       BSD 3-Clause. See rewrite/LICENSE and rewrite/NOTICE.
+user-predict/  CC BY 4.0. See user-predict/LICENSE and user-predict/NOTICE.
+
+The collection's documentation, CI configuration and test runner outside
+these package directories are distributed under the BSD 3-Clause terms
+in rewrite/LICENSE, with copyright (c) 2026 librime-plugins contributors.
