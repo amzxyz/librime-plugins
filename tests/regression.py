@@ -174,12 +174,33 @@ def predict(root, args):
     undone = counts(root / "sync-reorder/C/predict.userdb.txt")
     if ("A;测试", "一下") in undone:
         raise AssertionError("immediate backspace did not undo the new record")
+    # The ranking window must not truncate later pages, and a full set of
+    # learned homophones must not acquire an eleventh ordinary candidate.
+    chars = "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉"
+    homophones = [a + b for a in chars for b in chars][:60]
+    with (f.shared / "predict_demo.dict.yaml").open("a", encoding="utf8") as fp:
+        for rank, word in enumerate(homophones):
+            fp.write(f"{word}\tyi xia\t{3000 - rank}\n")
+    capacity = root / "sync-capacity"
+    seed = capacity / "seed/predict.userdb.txt"
+    seed.parent.mkdir(parents=True)
+    seed.write_text("# Rime user dictionary\n#@/db_name\tpredict\n#@/db_type\tuserdb\n"
+                    "#@/user_id\tseed\n" +
+                    "".join(f"A;我想\t{w}\tc=1 d=0 t=0\n" for w in homophones[:10]),
+                    encoding="utf8")
+    device(f, "capacity", capacity)
+    f.replay("sync", *whole, "type yixia", "next", "next", "pick " + homophones[10], "sync")
+    if ("A;我想", homophones[10]) in counts(capacity / "capacity/predict.userdb.txt"):
+        raise AssertionError("learned an eleventh branch in the same candidate group")
+    last_page = f.replay(*whole, "type yixia", *(["next"] * 10))[-1][2]
+    if homophones[50] not in last_page:
+        raise AssertionError(f"lost candidates after the ranking window: {last_page}")
     schema.write_text(text.replace("reset: 2", "reset: 0"), encoding="utf8")
     device(f, "D", root / "sync-off")
     check(f.replay(*whole, *meal, "new", *split)[-1][2], [])
     if (f.user / "predict.userdb").exists():
         raise AssertionError("disabled mode opened the database")
-    print("PASS user-predict: modes, learning, split/whole context, window isolation, sync, poetry, keys, classifiers, deletion and undo")
+    print("PASS user-predict: modes, learning, split/whole context, window isolation, sync, poetry, keys, classifiers, deletion, undo, capacity and paging")
 
 
 if __name__ == "__main__":
