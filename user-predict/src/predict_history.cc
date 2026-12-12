@@ -1,13 +1,13 @@
 // Native port of user_predict.lua. See LICENSE and NOTICE.
 #include "predict_history.h"
 
+#include <rime/deployer.h>
+#include <rime/dict/user_db.h>
+#include <rime/service.h>
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <cstdlib>
-#include <rime/deployer.h>
-#include <rime/dict/user_db.h>
-#include <rime/service.h>
 
 namespace rime::user_predict {
 namespace {
@@ -193,6 +193,7 @@ void History::Undo(const Change& change) {
 void History::AppendHistory(Reads& reads,
                             const string& prefix,
                             size_t limit,
+                            const function<bool(const string&)>& allowed,
                             vector<Choice>* menu) {
   if (prefix.empty() || menu->size() >= limit)
     return;
@@ -201,7 +202,7 @@ void History::AppendHistory(Reads& reads,
       Scan(prefix, [&](const string& word, const string& raw) {
         const int count = ParseCount(raw);
         if (count > 0 && (menu->size() < limit || count > menu->back().count) &&
-            !Known(*menu, word))
+            allowed(word) && !Known(*menu, word))
           Offer(menu, first, limit, {word, count, {}});
       });
 }

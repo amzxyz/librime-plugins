@@ -235,6 +235,77 @@ def context_learning(root, args):
     check(learned("converted"), {("A;远行", "了"): 1})
 
 
+def terminal_learning(root, args):
+    f = Fixture(root, "user-predict", args)
+    schema = f.shared / "predict_demo.schema.yaml"
+    default = schema.read_text().replace("'?': '？'", "'?': ['？', '！']\n    '@': {commit: '@'}")
+    schema.write_text(default)
+    with (f.shared / "predict_demo.dict.yaml").open("a", encoding="utf8") as fp:
+        fp.write("好吗\thao ma\t500\n回家\thui jia\t500\n好吗？\twen\t500\n")
+    meal = ["type chifan", "pick 吃饭"]
+    particle = ["type ma", "pick 吗"]
+    home = ["type huijia", "pick 回家"]
+    okay = ["type haoma", "pick 好吗"]
+
+    def isolated(name):
+        sync = root / name
+        device(f, name + "-device", sync)
+        return sync / (name + "-device") / "predict.userdb.txt"
+
+    def history(snapshot):
+        return {key: n for key, n in counts(snapshot).items() if key[0].startswith("A;")}
+
+    snapshot = isolated("terminal")
+    rows = f.replay(*meal, "key 44", *home, "new", *meal, *particle, "key 63", "pick ？",
+                    "key 33", *home, "sync")
+    check((rows[2][1], rows[10][1], rows[11][1]), ("，", "", "？"))
+    check(history(snapshot), {("A;吃饭", "吗"): 1, ("A;吗", "？"): 1, ("A;吃饭吗", "？"): 1})
+    check(f.replay(*particle, "pick ？")[-1], ("", "？", []))
+    # The same physical key can be canceled or produce a different mark.
+    snapshot = isolated("mixed")
+    rows = f.replay("type haoma", "key 63", "pick ！", "new", *okay, "key 63", "key 65307",
+                    "new", "type haoma", "key 46", *home, "sync")
+    check((rows[2][1], rows[10][1]), ("好吗！", "好吗。"))
+    check(history(snapshot), {("A;好吗", "！"): 1, ("A;好吗", "。"): 1})
+    check(f.replay("type wen", "pick 好吗？", "sync")[1][1:], ("好吗？", []))
+    check(history(snapshot)[("A;好吗", "？")], 1)
+    snapshot = isolated("boundary")
+    f.replay(*okay, "key 64", *home, "new", *okay, "key 59 1", *home,
+             "new", *okay, "key 33", "key 65288", *home, "sync")
+    check(history(snapshot), {("A;好吗", "回家"): 1})
+
+    # Import, ignore stale ineligible symbols, and honor manual deletion.
+    sync = root / "terminal"
+    seed = sync / "seed/predict.userdb.txt"
+    seed.parent.mkdir()
+    seed.write_text("# Rime user dictionary\n#@/db_name\tpredict\n#@/db_type\tuserdb\n"
+                    "A;吃饭\t，\tc=100 d=0 t=0\nA;吗\t@\tc=100 d=0 t=0\n"
+                    "A;好吗\t。\tc=30 d=0 t=0\nS;回家\t！\tc=8 d=0 t=0\n")
+    device(f, "receiver", sync)
+    rows = f.replay("sync", *meal, *particle, "delete 0", "new", *meal, *particle,
+                    "key 63", "pick ？", "sync")
+    check(rows[2][2], ["吗"])
+    check(rows[4][2], ["？"])
+    check(history(sync / "receiver/predict.userdb.txt")[("A;吗", "？")], -2)
+    check(f.replay(*home, "pick ！", "sync")[-2], ("", "！", []))
+    check(("A;回家", "！") in history(sync / "receiver/predict.userdb.txt"), False)
+
+    # Both enabled modes share the policy. A symbol omitted by the user still
+    # breaks the context. A custom preceding character can allow another word.
+    schema.write_text(default.replace("reset: 2", "reset: 1") +
+                      "  terminal_symbols: ['，']\n  terminal_particles: 饭\n")
+    snapshot = isolated("custom")
+    f.replay(*meal, "key 44", *home, "new", *okay, "key 44", *home, "new",
+             *meal, "key 46", *home, "sync")
+    check(history(snapshot), {("A;吃饭", "，"): 1})
+    schema.write_text(default + "  terminal_symbols: []\n")
+    snapshot = isolated("disabled-symbols")
+    f.replay(*okay, "key 33", *home, "sync")
+    check(history(snapshot), {})
+    device(f, "hidden", root / "terminal")
+    check(f.replay("sync", *okay)[-1][2], [])
+
+
 def predict(root, args):
     f = Fixture(root, "user-predict", args)
     sync = root / "sync"
@@ -323,7 +394,10 @@ def predict(root, args):
     if (f.user / "predict.userdb").exists():
         raise AssertionError("disabled mode opened the database")
     context_learning(root / "contexts", args)
-    print("PASS user-predict: modes, word and sentence contexts, length limits, window isolation, sync, poetry, keys, classifiers, deletion, undo, capacity and paging")
+    punctuation = root / "punctuation"
+    punctuation.mkdir()
+    terminal_learning(punctuation, args)
+    print("PASS user-predict: modes, word and sentence contexts, terminal punctuation, length limits, window isolation, sync, poetry, keys, classifiers, deletion, undo, capacity and paging")
 
 
 if __name__ == "__main__":

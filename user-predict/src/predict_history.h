@@ -54,6 +54,7 @@ class History {
   void AppendHistory(Reads& reads,
                      const string& prefix,
                      size_t limit,
+                     const function<bool(const string&)>& allowed,
                      vector<Choice>* menu);
   bool AppendVerses(const string& text, size_t limit, vector<Choice>* menu);
 

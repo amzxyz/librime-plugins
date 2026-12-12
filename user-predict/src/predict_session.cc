@@ -2,10 +2,6 @@
 #include "predict_session.h"
 
 #include <X11/keysym.h>
-#include <algorithm>
-#include <cctype>
-#include <cstdlib>
-#include <tuple>
 #include <rime/config.h>
 #include <rime/context.h>
 #include <rime/deployer.h>
@@ -16,6 +12,10 @@
 #include <rime/service.h>
 #include <rime/translation.h>
 #include <utf8.h>
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <tuple>
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
@@ -25,6 +25,9 @@ namespace {
 constexpr char kTag[] = "user_predict";
 const string kNumber = string("A;#NUM") + kSeparator;
 const string kEmpty;
+const char kTerminalSymbols[] = "，。？！～";
+const char kTerminalParticles[] =
+    "吧呢吗啦嘛呀恩欸哒哈哇啊哦噢咯呗哟呦哎嗯么啥谁哪里儿了的过好行对成";
 const char kClassifiers[] =
     "百千万亿个多只名位口头匹条群批伙张把件台部块根颗粒滴片朵面扇顶栋座所辆艘架"
     "盏支枝杆双对副套打串束排阵堆叠摞扎杯瓶盒包份碗锅盆桶袋罐盘次场局回趟顿番遍"
@@ -40,18 +43,19 @@ bool Owned(Context* ctx) {
 bool Eligible(const an<Candidate>& c) {
   return c->type() == "phrase" || c->type() == "user_phrase";
 }
+bool NextHan(string::const_iterator& i, string::const_iterator end) {
+  uint32_t c;
+  return utf8::internal::validate_next(i, end, c) == utf8::internal::UTF8_OK &&
+         ((c >= 0x4e00 && c <= 0x9fff) || (c >= 0x3400 && c <= 0x4dbf) ||
+          (c >= 0x20000 && c <= 0x2a6df) || (c >= 0x2a700 && c <= 0x2ee5f) ||
+          (c >= 0x30000 && c <= 0x323af) || (c >= 0xf900 && c <= 0xfaff) ||
+          (c >= 0x2f800 && c <= 0x2fa1f));
+}
 size_t HanLength(const string& word) {
   size_t length = 0;
   auto i = word.begin();
   while (i != word.end()) {
-    uint32_t c;
-    if (utf8::internal::validate_next(i, word.end(), c) !=
-        utf8::internal::UTF8_OK)
-      return 0;
-    if (!((c >= 0x4e00 && c <= 0x9fff) || (c >= 0x3400 && c <= 0x4dbf) ||
-          (c >= 0x20000 && c <= 0x2a6df) || (c >= 0x2a700 && c <= 0x2ee5f) ||
-          (c >= 0x30000 && c <= 0x323af) || (c >= 0xf900 && c <= 0xfaff) ||
-          (c >= 0x2f800 && c <= 0x2fa1f)))
+    if (!NextHan(i, word.end()))
       return 0;
     ++length;
   }
@@ -72,7 +76,8 @@ vector<string> CommittedWords(const Context& ctx, const string& text) {
     if (sentence && sentence->size() > 1 && sentence->text() == cand->text()) {
       for (const auto& entry : sentence->components())
         parts.push_back(entry.text);
-    } else if (comp.size() > 1 && As<Phrase>(genuine)) {
+    } else if (comp.size() > 1 &&
+               (As<Phrase>(genuine) || segment.HasTag("punct"))) {
       parts.push_back(cand->text());
     } else {
       return {};
@@ -141,9 +146,7 @@ bool Mobile() {
   return false;
 #endif
 }
-set<string> ReadClassifiers(Config* config) {
-  string chars = kClassifiers;
-  const string path = "user_predict/custom_classifiers";
+set<string> ReadCharacters(Config* config, const string& path, string chars) {
   if (auto list = config->GetList(path)) {
     chars.clear();
     for (size_t i = 0; i < list->size(); ++i)
@@ -224,7 +227,12 @@ Session::Session(Engine* engine) : engine_(engine), mobile_(Mobile()) {
   config->GetBool("user_predict/enable_fallback_reorder", &fallback_);
   if (!config->GetBool("user_predict/mobile_space", &mobile_space_))
     config->GetBool("super_processor/enable_predict_space", &mobile_space_);
-  classifiers_ = ReadClassifiers(config);
+  classifiers_ =
+      ReadCharacters(config, "user_predict/custom_classifiers", kClassifiers);
+  terminal_symbols_ =
+      ReadCharacters(config, "user_predict/terminal_symbols", kTerminalSymbols);
+  terminal_particles_ = ReadCharacters(
+      config, "user_predict/terminal_particles", kTerminalParticles);
   // Schemas with a digit alphabet can also use this without a Wanxiang marker.
   string alphabet;
   config->GetString("speller/alphabet", &alphabet);
@@ -235,8 +243,18 @@ Session::Session(Engine* engine) : engine_(engine), mobile_(Mobile()) {
       if (auto rule = rules->GetValueAt(i))
         t9_ = rule->str().find("ⅱ") != string::npos;
   auto* ctx = engine->context();
-  commit_ = ctx->commit_notifier().connect([this](Context* c) { Commit(c); });
+  commit_ = ctx->commit_notifier().connect([this](Context* c) {
+    if (mode_ != Mode::off)
+      Commit(c->GetCommitText(), c);
+  });
   delete_ = ctx->delete_notifier().connect([this](Context* c) { Delete(c); });
+  unhandled_ = ctx->unhandled_key_notifier().connect(
+      [this](Context*, const KeyEvent& key) {
+        const int ch = key.keycode();
+        if (mode_ != Mode::off && !key.release() && !key.ctrl() && !key.alt() &&
+            !key.super() && ch > 0 && ch < 128 && std::ispunct(ch))
+          Reset();
+      });
   option_ = ctx->option_update_notifier().connect(
       0, [this](Context* c, const string& name) {
         if (name == "ascii_mode") {
@@ -288,9 +306,8 @@ void Session::UpdateMode() {
   if (mode_ == Mode::off)
     return;
   Open();
-  if (mode_ == Mode::post)
-    update_ = ctx->update_notifier().connect(
-        0, [this](Context* ctx) { Update(ctx); });
+  update_ =
+      ctx->update_notifier().connect(0, [this](Context* ctx) { Update(ctx); });
 }
 bool Session::Expired() const {
   return words_.time != Clock::time_point{} && timeout_ > 0 &&
@@ -349,18 +366,31 @@ void Session::Learn(const string& word, bool selected, bool first) {
 void Session::LearnSentence(const vector<string>& parts) {
   std::unordered_map<string, size_t> hits;
   for (const auto& part : parts) {
-    if (CanLearn(part)) {
+    const auto length = HanLength(part);
+    if (length ? CanLearn(part)
+               : (terminal_symbols_.count(part) && EndsInParticle())) {
       ++hits[Prefix() + part];
       if (!Shorter().empty())
         ++hits[Shorter() + part];
     }
-    Advance(part, HanLength(part));
+    if (length)
+      Advance(part, length);
+    else
+      words_ = {};
   }
   if (hits.empty() || !Open())
     return;
   std::lock_guard<std::mutex> lock(store_->mutex);
   for (const auto& [key, count] : hits)
     store_->Observe(key, count, &undo_->changes);
+}
+
+bool Session::EndsInParticle() const {
+  if (words_.number || words_.last.empty())
+    return false;
+  auto last = words_.last.end();
+  utf8::prior(last, words_.last.begin());
+  return terminal_particles_.count(string(last, words_.last.end()));
 }
 
 void Session::Advance(const string& word, size_t length) {
@@ -382,20 +412,11 @@ void Session::Advance(const string& word, size_t length) {
   words_.last_length = length;
 }
 
-void Session::Commit(Context* ctx) {
-  if (mode_ == Mode::off)
-    return;
-  const string word = ctx->GetCommitText();
+void Session::Commit(const string& word, Context* ctx) {
   const auto length = HanLength(word);
-  if (!length) {
-    Reset();
-    words_.number =
-        !word.empty() && word.find_first_not_of("0123456789") == string::npos;
-    return;
-  }
   std::optional<Choice> selected;
   bool first = false;
-  if (Owned(ctx)) {
+  if (ctx && Owned(ctx)) {
     auto it = std::find_if(panel_.begin(), panel_.end(),
                            [&](const Choice& c) { return c.text == word; });
     if (it != panel_.end()) {
@@ -406,13 +427,38 @@ void Session::Commit(Context* ctx) {
   const int depth = selected ? depth_ + 1 : 1;
   if (Expired())
     Reset();
-  const auto parts =
-      length > 1 && !selected ? CommittedWords(*ctx, word) : vector<string>();
+  auto parts =
+      ctx && !selected &&
+              (length > 1 || (!length && ctx->composition().size() > 1))
+          ? CommittedWords(*ctx, word)
+          : vector<string>();
+  // A single dictionary entry can include the final mark in its visible text.
+  if (!length && parts.empty() && !word.empty()) {
+    auto pos = word.size() - 1;
+    while (pos && utf8::internal::is_trail(word[pos]))
+      --pos;
+    auto symbol = word.substr(pos);
+    if (terminal_symbols_.count(symbol)) {
+      auto stem = word.substr(0, pos);
+      if (HanLength(stem))
+        parts.push_back(std::move(stem));
+      if (!pos || !parts.empty())
+        parts.push_back(std::move(symbol));
+    }
+  }
+  if (!length && parts.empty()) {
+    Reset();
+    words_.number =
+        !word.empty() && word.find_first_not_of("0123456789") == string::npos;
+    return;
+  }
   undo_ = Undo{words_, {}};
   if (parts.empty()) {
     if (!selected || selected->verse.empty())
       Learn(word, selected.has_value(), first);
     Advance(word, length);
+  } else if (selected && !selected->verse.empty()) {
+    words_ = {};
   } else {
     LearnSentence(parts);
   }
@@ -420,15 +466,40 @@ void Session::Commit(Context* ctx) {
   reverted_.clear();
   snapshot_.reset();
   ClearPanel();
+  if (!length && !HanLength(parts.back()))
+    return;
   if (mode_ == Mode::post && limit_ > 0 && depth <= rounds_) {
+    const auto& tail = length ? word : parts.back();
     string verse = selected && !selected->verse.empty() ? selected->verse
-                                                        : words_.verse + word;
-    string fallback = verse == word ? "" : word;
+                                                        : words_.verse + tail;
+    string fallback = verse == tail ? "" : tail;
     request_ = Request{std::move(verse), std::move(fallback), depth};
   }
   words_.verse.clear();
 }
+
+void Session::ReadDirectSymbol(Context* ctx) {
+  // Engine::CommitText bypasses the composition commit notifier. Quick symbols
+  // clear the context afterwards.
+  if (!ctx->input().empty() || (words_.last.empty() && !words_.number) ||
+      ctx->commit_history().empty())
+    return;
+  const auto& record = ctx->commit_history().back();
+  if (record.type != "raw")
+    return;
+  if (terminal_symbols_.count(record.text))
+    Commit(record.text, nullptr);
+  else if (record.text.size() == 1 &&
+           std::ispunct(static_cast<unsigned char>(record.text[0])))
+    Reset();
+  else if (record.text.size() > 1 && !HanLength(record.text) &&
+           record.text.find_first_not_of("0123456789") != string::npos)
+    Reset();
+}
+
 void Session::Update(Context* ctx) {
+  if (!request_)
+    ReadDirectSymbol(ctx);
   auto request = std::exchange(request_, std::nullopt);
   if (request && ctx->input().empty() && ctx->composition().empty() &&
       mode_ == Mode::post && Open()) {
@@ -444,8 +515,13 @@ void Session::Update(Context* ctx) {
       if (extends)
         words_.verse = text;
       BindReads();
-      store_->AppendHistory(reads_, Prefix(), limit_, &menu);
-      store_->AppendHistory(reads_, Shorter(), limit_, &menu);
+      auto allowed = [this](const string& word) {
+        auto first = word.begin();
+        return (first != word.end() && NextHan(first, word.end())) ||
+               (terminal_symbols_.count(word) && EndsInParticle());
+      };
+      store_->AppendHistory(reads_, Prefix(), limit_, allowed, &menu);
+      store_->AppendHistory(reads_, Shorter(), limit_, allowed, &menu);
     }
     Segment segment(0, 0);
     segment.tags = {"placeholder", "prediction", kTag};
@@ -508,6 +584,7 @@ ProcessResult Session::Process(const KeyEvent& key) {
   }
   if (key.release())
     return kNoop;
+  ReadDirectSymbol(ctx);
   const int code = key.keycode(), digit = Digit(code);
   const bool plain = key.modifier() == 0, back = plain && code == XK_BackSpace;
   const bool modified = key.ctrl() || key.alt() || key.super();

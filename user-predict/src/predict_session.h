@@ -1,10 +1,10 @@
 // Native port of user_predict.lua. See LICENSE and NOTICE.
 #pragma once
 
-#include <chrono>
 #include <rime/filter.h>
 #include <rime/processor.h>
 #include <rime/translator.h>
+#include <chrono>
 #include "predict_history.h"
 
 namespace rime::user_predict {
@@ -45,11 +45,13 @@ class Session {
   void Reset();
   void ClearPanel();
   void UpdateMode();
-  void Commit(Context* ctx);
+  void Commit(const string& word, Context* ctx);
   void Update(Context* ctx);
   void Delete(Context* ctx);
   void UndoCommit();
   bool CanLearn(const string& word) const;
+  bool EndsInParticle() const;
+  void ReadDirectSymbol(Context* ctx);
   void Learn(const string& word, bool selected, bool first);
   void LearnSentence(const vector<string>& parts);
   void Advance(const string& word, size_t length);
@@ -64,7 +66,7 @@ class Session {
   size_t max_context_length_ = 8;
   int timeout_ = 5000, limit_ = 5, rounds_ = 3;
   bool fallback_ = false, mobile_ = false, mobile_space_ = true, t9_ = false;
-  set<string> classifiers_;
+  set<string> classifiers_, terminal_symbols_, terminal_particles_;
   ContextWords words_;
   std::optional<Undo> undo_;
   std::optional<Snapshot> snapshot_;
@@ -75,7 +77,8 @@ class Session {
   bool backspacing_ = false, refresh_ = false;
   an<History> store_;
   Reads reads_;
-  boost::signals2::scoped_connection commit_, update_, delete_, option_;
+  boost::signals2::scoped_connection commit_, update_, delete_, option_,
+      unhandled_;
 };
 
 class Predictor : public Processor {

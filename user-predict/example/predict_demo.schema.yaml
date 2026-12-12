@@ -7,12 +7,19 @@ switches:
     states: [关闭预测, 上下文调频, 弹出预测]
     reset: 2
 engine:
-  processors: [user_predictor, speller, selector, navigator, express_editor]
-  segmentors: [abc_segmentor, fallback_segmentor]
-  translators: [user_predict_translator, script_translator]
+  processors: [user_predictor, speller, punctuator, selector, navigator, express_editor]
+  segmentors: [abc_segmentor, punct_segmentor, fallback_segmentor]
+  translators: [user_predict_translator, punct_translator, script_translator]
   filters: [user_predict_filter]
 speller:
   alphabet: abcdefghijklmnopqrstuvwxyz
+punctuator:
+  half_shape:
+    ',': '，'
+    '.': {commit: '。'}
+    '?': '？'
+    '!': '！'
+    '~': '～'
 translator:
   dictionary: predict_demo
   enable_completion: false

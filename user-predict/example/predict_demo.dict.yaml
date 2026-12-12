@@ -16,6 +16,7 @@ use_preset_vocabulary: false
 我想	wo xiang	200
 吃	chi	100
 饭	fan	100
+吗	ma	100
 吃饭	chi fan	100
 迟饭	chi fan	800
 斤	jin	20
