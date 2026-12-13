@@ -8,10 +8,27 @@
 #include <charconv>
 #include <cstdint>
 #include <cstdlib>
+#include <type_traits>
+#include <utility>
 
 namespace rime::user_predict {
 namespace {
 constexpr int kMaxCount = 2147483000;
+
+// DbAccessor::failed() exists in upstream librime, but was removed from the
+// EVO accessor contract. Preserve upstream error reporting when available.
+template <typename T, typename = void>
+struct HasFailed : std::false_type {};
+template <typename T>
+struct HasFailed<T, std::void_t<decltype(std::declval<T&>().failed())>>
+    : std::true_type {};
+template <typename T>
+bool Failed(T& accessor) {
+  if constexpr (HasFailed<T>::value)
+    return accessor.failed();
+  return false;
+}
+
 bool Known(const vector<Choice>& menu, const string& text) {
   return std::any_of(menu.begin(), menu.end(),
                      [&](const Choice& c) { return c.text == text; });
@@ -111,7 +128,7 @@ std::optional<Rows> History::Scan(
     if (visit)
       visit(word, value);
   }
-  if (cursor->failed())
+  if (Failed(*cursor))
     rows.reset();
   return rows;
 }
@@ -218,7 +235,7 @@ bool History::AppendVerses(const string& text,
     if (!cursor)
       return false;
     const bool present = cursor->GetNextRecord(&key, &value);
-    if (cursor->failed())
+    if (Failed(*cursor))
       return false;
     has_verses_ = present;
   }

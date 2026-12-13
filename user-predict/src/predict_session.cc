@@ -669,7 +669,8 @@ void Session::Rank(CandidateList* window, size_t end) {
   snapshot_.reset();
   if (slots.empty())
     return;
-  auto& snap = snapshot_.emplace();
+  snapshot_ = Snapshot{};
+  auto& snap = *snapshot_;
   snap.prefix = Prefix();
   snap.front = (*window)[slots.front()]->text();
   if (mode_ == Mode::post && !words_.number) {
